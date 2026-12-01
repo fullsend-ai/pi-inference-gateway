@@ -727,11 +727,12 @@ describe("findCatalogModel: mid-path, snapshot and case-insensitive matches", ()
   });
 
   it("a year-month release keeps its own entry, not its base model's", () => {
-    // -2507 is not a date, so it is never stripped; pi lists the release with its own window.
-    const release = findCatalogModel("Qwen/Qwen3-235B-A22B-2507");
-    const base = findCatalogModel("Qwen/Qwen3-235B-A22B");
+    // -2512 is not a date, so it is never stripped; pi lists the release with its own window.
+    const release = findCatalogModel("mistralai/mistral-large-2512");
+    const base = findCatalogModel("mistralai/mistral-large");
     assert.ok(release && base, "pi's catalog changed; pick another release/base pair");
-    assert.equal(release.model.id, "qwen/qwen3-235b-a22b-2507");
+    assert.equal(release.model.id, "mistralai/mistral-large-2512");
+    assert.equal(base.model.id, "mistralai/mistral-large");
     assert.notEqual(release.model.contextWindow, base.model.contextWindow);
   });
 
