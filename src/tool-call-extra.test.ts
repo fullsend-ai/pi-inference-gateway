@@ -139,9 +139,53 @@ describe("rewriteChunk", () => {
     assert.equal(raw[1], "b");
   });
 
-  it(`does not carry an extra_content larger than ${LIMITS.maxToolCallExtraBytes} bytes`, () => {
-    const big = { blob: "x".repeat(LIMITS.maxToolCallExtraBytes) };
-    assert.equal(rewriteChunk(chunk({ id: "call_1", index: 0, extra_content: big })), undefined);
+  /** An extra_content whose JSON is exactly `bytes` long. */
+  const extraOfSize = (bytes: number) => {
+    const overhead = Buffer.byteLength(JSON.stringify({ google: { thought_signature: "" } }));
+    return { google: { thought_signature: "s".repeat(bytes - overhead) } };
+  };
+  const warnings = () => {
+    const seen: string[] = [];
+    return { seen, warn: (message: string) => void seen.push(message) };
+  };
+
+  it("carries a 102,635-byte extra_content (the live long-reasoning signature) without a warning", () => {
+    const big = extraOfSize(102_635);
+    assert.ok(102_635 > 64 * 1024, "over the old 64 KiB limit");
+    const { seen, warn } = warnings();
+    const out = JSON.parse(rewriteChunk(chunk({ id: "call_1", index: 0, extra_content: big }), { model: "m", provider: "gateway" }, warn) ?? "null");
+    assert.deepEqual(decodeToolCallId(out.choices[0].delta.tool_calls[0].id), { id: "call_1", extra: big, model: "m", provider: "gateway" });
+    assert.deepEqual(seen, []);
+  });
+
+  it(`carries an extra_content of exactly ${LIMITS.maxToolCallExtraBytes} bytes without a warning`, () => {
+    const atLimit = extraOfSize(LIMITS.maxToolCallExtraBytes);
+    const { seen, warn } = warnings();
+    const out = JSON.parse(rewriteChunk(chunk({ id: "call_1", index: 0, extra_content: atLimit }), {}, warn) ?? "null");
+    assert.deepEqual(decodeToolCallId(out.choices[0].delta.tool_calls[0].id)?.extra, atLimit);
+    assert.deepEqual(seen, []);
+  });
+
+  it(`passes through an extra_content over ${LIMITS.maxToolCallExtraBytes} bytes and warns once, without the payload`, () => {
+    const size = LIMITS.maxToolCallExtraBytes + 1;
+    const data = chunk({ id: "call_1", index: 0, extra_content: extraOfSize(size) });
+    const { seen, warn } = warnings();
+    assert.equal(rewriteChunk(data, { model: "m", provider: "gateway" }, warn), undefined);
+    assert.equal(seen.length, 1);
+    assert.equal(
+      seen[0],
+      `tool call "call_1" extra_content is ${size} bytes, over the ${LIMITS.maxToolCallExtraBytes}-byte limit; not carried, so the next turn may fail`,
+    );
+    assert.equal(seen[0].includes("sss"), false, "the payload is never printed");
+    assert.equal(rewriteChunk(data), undefined, "no warn callback: still passed through");
+  });
+
+  it("escapes and shortens a wire id in the warning", () => {
+    const { seen, warn } = warnings();
+    rewriteChunk(chunk({ id: `call\n\u001b[31m${"y".repeat(200)}`, index: 0, extra_content: extraOfSize(LIMITS.maxToolCallExtraBytes + 1) }), {}, warn);
+    assert.equal(seen.length, 1);
+    assert.equal(/[\u0000-\u001f]/.test(seen[0]), false);
+    assert.equal(seen[0].includes("y".repeat(100)), false);
   });
 
   it("leaves tool calls without extra_content, without an id, or already carried", () => {
@@ -268,7 +312,7 @@ function config(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
 const GEMINI = "acme/test-gemini";
 const OTHER = "acme/test-chat";
 
-function provider(): Provider<GatewayApi> {
+function provider(warn?: (message: string) => void): Provider<GatewayApi> {
   const cfg = config();
   const models = ([[GEMINI, "openai-completions"], [OTHER, "openai-completions"], ["test-gpt", "openai-responses"]] as Array<[string, DiscoverableApi]>).map(
     ([id, api]) => {
@@ -277,7 +321,7 @@ function provider(): Provider<GatewayApi> {
       return buildModel(entry, cfg);
     },
   );
-  return createProvider(gatewayProviderOptions(cfg, models, { env: { GW_KEY: "tok" } }));
+  return createProvider(gatewayProviderOptions(cfg, models, { env: { GW_KEY: "tok" }, ...(warn ? { warn } : {}) }));
 }
 
 function modelOf(p: Provider<GatewayApi>, id: string): Model<GatewayApi> {
@@ -323,8 +367,9 @@ async function runTwoTurns(
   gw: ReturnType<typeof twoTurnGateway>,
   firstModel: string,
   secondModel: string = firstModel,
+  warn?: (message: string) => void,
 ): Promise<{ first: AssistantMessage; second: AssistantMessage; callId: string }> {
-  const p = provider();
+  const p = provider(warn);
   const first = await p.streamSimple(modelOf(p, firstModel), normalizeContext({ messages: [USER], tools: TOOLS }), { apiKey: "tok", fetch: gw.fetch }).result();
   assert.equal(first.stopReason, "toolUse", first.errorMessage ?? "");
   const call = first.content.find((block) => block.type === "toolCall");
@@ -353,6 +398,28 @@ describe("pi end to end: Chat Completions tool calls carry extra_content to the 
       assert.equal(headers.get("authorization"), "Bearer tok");
       assert.equal(headers.has("x-api-key"), false, "still exactly one auth header");
     }
+  });
+
+  it("a signature over the old 64 KiB limit (long reasoning) is carried to turn 2", async () => {
+    const big = { google: { thought_signature: "s".repeat(102_600) } };
+    const gw = twoTurnGateway(openAICompletionsToolCallSse(GEMINI, { id: "call_1", name: "read", args: { path: "a.txt" }, extraContent: big }), { strict: true });
+    const seen: string[] = [];
+    const { second } = await runTwoTurns(gw, GEMINI, GEMINI, (message) => void seen.push(message));
+    assert.equal(second.stopReason, "stop", second.errorMessage ?? "");
+    const assistant = gw.requests[1].messages.find((message) => message.role === "assistant");
+    assert.equal(assistant?.tool_calls?.[0].id, "call_1");
+    assert.deepEqual(assistant?.tool_calls?.[0].extra_content, big);
+    assert.deepEqual(seen, []);
+  });
+
+  it("a signature over the limit is passed through with one prefixed warning", async () => {
+    const huge = { google: { thought_signature: "s".repeat(LIMITS.maxToolCallExtraBytes) } };
+    const gw = twoTurnGateway(openAICompletionsToolCallSse(GEMINI, { id: "call_1", name: "read", args: { path: "a.txt" }, extraContent: huge }));
+    const seen: string[] = [];
+    const { callId } = await runTwoTurns(gw, GEMINI, GEMINI, (message) => void seen.push(message));
+    assert.equal(callId, "call_1");
+    assert.equal(seen.length, 1);
+    assert.match(seen[0], /^\[pi-inference-gateway\] gateway: tool call "call_1" extra_content is \d+ bytes, over the \d+-byte limit; not carried/);
   });
 
   it("agentgateway shape: a __thought__ id without extra_content goes back unchanged", async () => {

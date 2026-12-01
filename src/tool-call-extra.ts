@@ -27,7 +27,8 @@
 // - a `data:` payload split over several `data:` lines, which no chat-completions gateway sends;
 // - a stream framed with bare CR line endings (lines are split on LF; CRLF is handled), which no
 //   chat-completions gateway sends;
-// - an `extra_content` larger than `LIMITS.maxToolCallExtraBytes`;
+// - an `extra_content` larger than `LIMITS.maxToolCallExtraBytes`, which is reported through the
+//   `warn` callback (id, size and limit only, never the payload);
 // - after a cross-model replay, an id pi rewrote (another transport, or provider id `openai`, which
 //   cuts ids to 40 characters): its suffix no longer decodes, so it is sent as it is.
 
@@ -132,9 +133,10 @@ export function restoreRequestBody(body: string, provider?: string): string | un
 
 /**
  * One SSE `data:` payload with tool-call ids rewritten, or undefined when it needs no change.
- * `origin` is recorded so the next request can tell a cross-model or cross-gateway replay.
+ * `origin` is recorded so the next request can tell a cross-model or cross-gateway replay. `warn`
+ * is called once for each tool call left uncarried because its `extra_content` is over the limit.
  */
-export function rewriteChunk(data: string, origin: ExtraOrigin = {}): string | undefined {
+export function rewriteChunk(data: string, origin: ExtraOrigin = {}, warn?: (message: string) => void): string | undefined {
   if (!data.includes("extra_content")) return undefined;
   let chunk: unknown;
   try {
@@ -156,7 +158,14 @@ export function rewriteChunk(data: string, origin: ExtraOrigin = {}): string | u
       } catch {
         continue; // not serialisable: pass the call through as received
       }
-      if (size > LIMITS.maxToolCallExtraBytes) continue;
+      if (size > LIMITS.maxToolCallExtraBytes) {
+        // The id comes from the wire: JSON.stringify escapes control characters, and it is cut short.
+        warn?.(
+          `tool call ${JSON.stringify(call.id.slice(0, 64))} extra_content is ${size} bytes, over the ` +
+            `${LIMITS.maxToolCallExtraBytes}-byte limit; not carried, so the next turn may fail`,
+        );
+        continue;
+      }
       call.id = encodeToolCallId(call.id, { extra: call.extra_content, ...origin });
       changed = true;
     }
@@ -172,9 +181,13 @@ export function rewriteChunk(data: string, origin: ExtraOrigin = {}): string | u
 /**
  * Rewrites the `data:` lines of an SSE stream with {@link rewriteChunk}. Lines are split on `\n`
  * (an optional trailing `\r` is kept); every other line and every unchanged `data:` line is passed
- * through exactly as received.
+ * through exactly as received. `warn` is passed to {@link rewriteChunk}.
  */
-export function rewriteSseStream(body: ReadableStream<Uint8Array>, origin: ExtraOrigin = {}): ReadableStream<Uint8Array> {
+export function rewriteSseStream(
+  body: ReadableStream<Uint8Array>,
+  origin: ExtraOrigin = {},
+  warn?: (message: string) => void,
+): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let pending = "";
@@ -182,7 +195,7 @@ export function rewriteSseStream(body: ReadableStream<Uint8Array>, origin: Extra
     const cr = line.endsWith("\r") ? "\r" : "";
     const content = cr ? line.slice(0, -1) : line;
     if (!content.startsWith("data:")) return line;
-    const rewritten = rewriteChunk(content.slice(5).trimStart(), origin);
+    const rewritten = rewriteChunk(content.slice(5).trimStart(), origin, warn);
     return rewritten === undefined ? line : `data: ${rewritten}${cr}`;
   };
   return body.pipeThrough(
@@ -225,10 +238,11 @@ function bodyModel(body: string): string | undefined {
 
 /**
  * Wraps a fetch so Chat Completions requests and streamed responses carry `extra_content` (see the
- * module comment). `provider` is this gateway's pi provider id. Any other path, a non-string body,
- * and a non-SSE response are left alone.
+ * module comment). `provider` is this gateway's pi provider id; `warn` reports a tool call whose
+ * `extra_content` is too large to carry. Any other path, a non-string body, and a non-SSE response
+ * are left alone.
  */
-export function withToolCallExtra(inner: FetchFunction, provider: string): FetchFunction {
+export function withToolCallExtra(inner: FetchFunction, provider: string, warn?: (message: string) => void): FetchFunction {
   return async (input, init) => {
     if (!requestPath(input).endsWith("/chat/completions") || typeof init?.body !== "string") return inner(input, init);
     const restored = restoreRequestBody(init.body, provider);
@@ -237,7 +251,7 @@ export function withToolCallExtra(inner: FetchFunction, provider: string): Fetch
     if (!response.body || !type.includes("text/event-stream")) return response;
     const headers = new Headers(response.headers);
     headers.delete("content-length"); // a rewritten id changes the length
-    return new Response(rewriteSseStream(response.body, { model: bodyModel(init.body), provider }), {
+    return new Response(rewriteSseStream(response.body, { model: bodyModel(init.body), provider }, warn), {
       status: response.status,
       statusText: response.statusText,
       headers,

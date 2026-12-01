@@ -191,15 +191,18 @@ export function withGatewayFetch(
   {
     sessionAffinity = false,
     toolCallExtraFor,
+    warn,
   }: {
     sessionAffinity?: boolean;
     /** Carry tool-call `extra_content` (see tool-call-extra.ts), scoped to this pi provider id. */
     toolCallExtraFor?: string;
+    /** Reports a tool call whose `extra_content` is too large to carry. */
+    warn?: (message: string) => void;
   } = {},
 ): ProviderStreams {
   const fetchFor = (fetch: FetchFunction | undefined) => {
     const gateway = createGatewayFetch({ scheme, credentials, strip, ...(fetch ? { baseFetch: fetch } : {}) });
-    return toolCallExtraFor === undefined ? gateway : withToolCallExtra(gateway, toolCallExtraFor);
+    return toolCallExtraFor === undefined ? gateway : withToolCallExtra(gateway, toolCallExtraFor, warn);
   };
   const wrapped: ProviderStreams = {
     ...base,
@@ -242,10 +245,11 @@ export function credentialSource(config: GatewayConfig, deps: RuntimeDeps = {}):
 export function gatewayStreams(config: GatewayConfig, deps: RuntimeDeps = {}): Record<GatewayApi, ProviderStreams> {
   const credentials = credentialSource(config, deps);
   const strip = [...credentialHeaderNames(config.authHeaders)];
+  const warn = providerWarn(config, deps);
   const transport = (api: GatewayApi, base: ProviderStreams) =>
     withGatewayFetch(base, authHeaderFor(config, api), credentials, strip, {
       sessionAffinity: config.sessionAffinity === true,
-      ...(api === "openai-completions" ? { toolCallExtraFor: config.id } : {}),
+      ...(api === "openai-completions" ? { toolCallExtraFor: config.id, warn } : {}),
     });
   return {
     "anthropic-messages": transport("anthropic-messages", anthropicMessagesApi()),
