@@ -32,9 +32,12 @@ export const LIMITS = {
   maxCostPerMillion: 100_000,
   /**
    * Largest `extra_content` (as JSON, in bytes) carried in a tool-call id; a larger one is not
-   * carried. A Gemini thought_signature is a few hundred bytes (about 370 seen live).
+   * carried (with a warning). A Gemini thought_signature grows with the turn's reasoning, at about
+   * 5 bytes per reasoning token: a few hundred bytes on a short turn, 102,635 bytes seen live after
+   * 20,528 reasoning tokens. 1 MiB covers about 200,000 reasoning tokens; the carrying id is about
+   * 4/3 of this size (base64url).
    */
-  maxToolCallExtraBytes: 64 * 1024,
+  maxToolCallExtraBytes: 1024 * 1024,
 } as const;
 
 export const DEFAULTS = {
