@@ -182,9 +182,10 @@ describe("rewriteChunk", () => {
 
   it("escapes and shortens a wire id in the warning", () => {
     const { seen, warn } = warnings();
-    rewriteChunk(chunk({ id: `call\n\u001b[31m${"y".repeat(200)}`, index: 0, extra_content: extraOfSize(LIMITS.maxToolCallExtraBytes + 1) }), {}, warn);
+    rewriteChunk(chunk({ id: `call\n\u001b[31m\u009b\u007f\u202e${"y".repeat(200)}`, index: 0, extra_content: extraOfSize(LIMITS.maxToolCallExtraBytes + 1) }), {}, warn);
     assert.equal(seen.length, 1);
-    assert.equal(/[\u0000-\u001f]/.test(seen[0]), false);
+    assert.equal(/[^\x20-\x7e]/.test(seen[0]), false);
+    assert.equal(seen[0].includes("\\u009b\\u007f\\u202e"), true);
     assert.equal(seen[0].includes("y".repeat(100)), false);
   });
 
@@ -418,6 +419,8 @@ describe("pi end to end: Chat Completions tool calls carry extra_content to the 
     const seen: string[] = [];
     const { callId } = await runTwoTurns(gw, GEMINI, GEMINI, (message) => void seen.push(message));
     assert.equal(callId, "call_1");
+    const assistant = gw.requests[1].messages.find((message) => message.role === "assistant");
+    assert.equal(assistant?.tool_calls?.[0].extra_content, undefined);
     assert.equal(seen.length, 1);
     assert.match(seen[0], /^\[pi-inference-gateway\] gateway: tool call "call_1" extra_content is \d+ bytes, over the \d+-byte limit; not carried/);
   });

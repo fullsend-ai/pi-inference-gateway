@@ -117,8 +117,8 @@ For agentgateway-specific errors, see
   - It works only when `extra_content` arrives on the same streamed chunk as the tool call's id.
     Praxis sends each Gemini call whole on one chunk.
   - A Gemini `thought_signature` grows with the turn's reasoning, at about 5 bytes per reasoning
-    token (about 100 KB after 20,000 reasoning tokens), and the id that carries it is about 1.37
-    times that size. An `extra_content` over 1 MiB is not carried: the extension prints
+    token (about 100 KB after 20,000 reasoning tokens), and the id that carries it is about 4/3
+    of that size. An `extra_content` over 1 MiB is not carried: the extension prints
     `tool call "<id>" extra_content is <n> bytes, over the 1048576-byte limit; not carried, so the
     next turn may fail`, and the next turn may get the 400. In v0.3.0 the limit was 64 KiB and
     there was no warning, so a turn that reasoned for more than about 13,000 tokens failed this way

@@ -131,6 +131,11 @@ export function restoreRequestBody(body: string, provider?: string): string | un
 
 // --- response -----------------------------------------------------------------------------------
 
+/** A wire id for a log line: quoted, cut to 64 characters, everything outside printable ASCII escaped. */
+function printableId(id: string): string {
+  return JSON.stringify(id.slice(0, 64)).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /**
  * One SSE `data:` payload with tool-call ids rewritten, or undefined when it needs no change.
  * `origin` is recorded so the next request can tell a cross-model or cross-gateway replay. `warn`
@@ -159,9 +164,8 @@ export function rewriteChunk(data: string, origin: ExtraOrigin = {}, warn?: (mes
         continue; // not serialisable: pass the call through as received
       }
       if (size > LIMITS.maxToolCallExtraBytes) {
-        // The id comes from the wire: JSON.stringify escapes control characters, and it is cut short.
         warn?.(
-          `tool call ${JSON.stringify(call.id.slice(0, 64))} extra_content is ${size} bytes, over the ` +
+          `tool call ${printableId(call.id)} extra_content is ${size} bytes, over the ` +
             `${LIMITS.maxToolCallExtraBytes}-byte limit; not carried, so the next turn may fail`,
         );
         continue;

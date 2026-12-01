@@ -35,7 +35,7 @@ export const LIMITS = {
    * carried (with a warning). A Gemini thought_signature grows with the turn's reasoning, at about
    * 5 bytes per reasoning token: a few hundred bytes on a short turn, 102,635 bytes seen live after
    * 20,528 reasoning tokens. 1 MiB covers about 200,000 reasoning tokens; the carrying id is about
-   * 1.37 times this size (base64url).
+   * 4/3 of this size (base64url).
    */
   maxToolCallExtraBytes: 1024 * 1024,
 } as const;
